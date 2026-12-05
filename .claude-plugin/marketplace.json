@@ -1,0 +1,14 @@
+{
+  "name": "claude-progress",
+  "description": "A progress bar for Claude Code's task list, above the prompt.",
+  "owner": {
+    "name": "GonzaloMB"
+  },
+  "plugins": [
+    {
+      "name": "progress",
+      "source": "./",
+      "description": "A progress bar above the prompt and a /progress pane, read from the task list Claude keeps. It never calls the model, so it spends no credits."
+    }
+  ]
+}

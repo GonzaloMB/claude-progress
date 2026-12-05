@@ -1,0 +1,11 @@
+{
+  "name": "progress",
+  "version": "1.0.0",
+  "description": "A progress bar above the prompt and a /progress pane, read from the task list Claude keeps. It never calls the model, so it spends no credits.",
+  "author": {
+    "name": "GonzaloMB"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/GonzaloMB/claude-progress",
+  "types": "./types/index.d.ts"
+}
