@@ -3,8 +3,11 @@ import type { Activity, Pace, Task } from '../types'
 const SECONDS_PER_MINUTE = 60
 const MINUTES_PER_HOUR = 60
 const MS = 1000
-const ESTIMATE_CAP = 0.95
+const UNFINISHED_CAP = 0.95
 const STEEPNESS = 1.6
+const LONG_QUANTILE = 0.8
+const SWEEP_CELLS = 6
+const SWEEP_PER_SECOND = 3
 const LIST_CAP = 0.99
 const SHORTEST: Pace = { ms: 20_000, steps: 3 }
 const MIN_CELLS = 10
@@ -38,53 +41,63 @@ export function stepLabel(call: { tool: string }): string {
   return detail ? `${name}: ${detail}` : name
 }
 
-function median(values: number[]): number {
+function quantile(values: number[], share: number): number {
   const sorted = [...values].sort((a, b) => a - b)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2
+  const at = (sorted.length - 1) * share
+  const low = sorted[Math.floor(at)]!
+  return low + (sorted[Math.ceil(at)]! - low) * (at - Math.floor(at))
 }
 
 export function paceOf(history: Pace[]): Pace {
   if (!history.length) return FIRST_PACE
   return {
-    ms: Math.max(SHORTEST.ms, median(history.map(h => h.ms))),
-    steps: Math.max(SHORTEST.steps, median(history.map(h => h.steps))),
+    ms: Math.max(SHORTEST.ms, quantile(history.map(h => h.ms), LONG_QUANTILE)),
+    steps: Math.max(SHORTEST.steps, quantile(history.map(h => h.steps), LONG_QUANTILE)),
   }
 }
 
-export function estimate(ms: number, steps: number, pace: Pace): number {
-  const spent = (Math.max(0, ms) / pace.ms + steps / pace.steps) / 2
-  return Math.min(ESTIMATE_CAP, 1 - Math.exp(-STEEPNESS * spent))
-}
+const spentOf = (ms: number, steps: number, pace: Pace): number => (Math.max(0, ms) / pace.ms + steps / pace.steps) / 2
 
-function ratioOf(now: Activity, tasks: Task[]): number {
-  if (!tasks.length) return now.status === 'done' ? 1 : estimate(now.seenAt - now.startedAt, now.count, now.pace)
+export const isPastUsual = (ms: number, steps: number, pace: Pace): boolean => spentOf(ms, steps, pace) > 1
+
+export const estimate = (ms: number, steps: number, pace: Pace): number =>
+  Math.min(UNFINISHED_CAP, 1 - Math.exp(-STEEPNESS * spentOf(ms, steps, pace)))
+
+function ratioOf(now: Activity, tasks: Task[]): number | undefined {
+  if (!tasks.length) {
+    if (now.status === 'done') return 1
+    const ms = now.seenAt - now.startedAt
+    if (now.status === 'working' && isPastUsual(ms, now.count, now.pace)) return undefined
+    return estimate(ms, now.count, now.pace)
+  }
   const done = doneIn(tasks)
   if (done === tasks.length && now.status === 'done') return 1
   const running = tasks.filter(t => t.status === 'in_progress').length
   return Math.min(LIST_CAP, (done + running / 2) / tasks.length)
 }
 
-export type Reading = { ratio: number; figure: string; detail: string }
+const stepsText = (count: number): string => (count === 1 ? '1 step' : `${count} steps`)
+
+export type Reading = { ratio: number | undefined; figure: string; detail: string }
 
 export function reading(now: Activity, tasks: Task[]): Reading {
   const ratio = ratioOf(now, tasks)
+  const spent = duration(now.seenAt - now.startedAt)
+  const doing = tasks.find(t => t.status === 'in_progress')?.active ?? now.steps.at(-1) ?? 'Thinking'
+  if (ratio === undefined) return { ratio, figure: stepsText(now.count), detail: `Longer than usual · ${doing} · ${spent}` }
   const isGuess = !tasks.length && now.status !== 'done'
   const percent = `${isGuess ? '~' : ''}${Math.floor(ratio * 100)}%`
   const figure = tasks.length ? `${percent} · ${doneIn(tasks)}/${tasks.length}` : percent
   if (now.status === 'idle') return { ratio, figure, detail: 'Waiting for the next request' }
-  const spent = duration(now.seenAt - now.startedAt)
-  if (now.status === 'working') {
-    const doing = tasks.find(t => t.status === 'in_progress')?.active ?? now.steps.at(-1) ?? 'Thinking'
-    return { ratio, figure, detail: `${doing} · ${spent}` }
-  }
+  if (now.status === 'working') return { ratio, figure, detail: `${doing} · ${spent}` }
   const verb = now.status === 'stopped' ? 'Stopped after' : ratio === 1 ? 'Done in' : 'Ended after'
-  const steps = now.count === 0 ? '' : now.count === 1 ? '1 step' : `${now.count} steps`
-  return { ratio, figure, detail: [`${verb} ${spent}`, steps].filter(Boolean).join(' · ') }
+  return { ratio, figure, detail: [`${verb} ${spent}`, now.count ? stepsText(now.count) : ''].filter(Boolean).join(' · ') }
 }
 
-export function bar(ratio: number, columns: number): { filled: string; track: string } {
+export function bar(ratio: number | undefined, columns: number, ms = 0): { lead: string; filled: string; track: string } {
   const cells = Math.max(MIN_CELLS, Math.min(MAX_CELLS, columns - TEXT_ROOM))
-  const full = Math.floor(ratio * cells)
-  return { filled: '━'.repeat(full), track: '━'.repeat(cells - full) }
+  const sweep = Math.min(SWEEP_CELLS, cells)
+  const lead = ratio === undefined ? (Math.floor(ms / MS) * SWEEP_PER_SECOND) % (cells - sweep + 1) : 0
+  const full = ratio === undefined ? sweep : Math.floor(ratio * cells)
+  return { lead: '━'.repeat(lead), filled: '━'.repeat(full), track: '━'.repeat(cells - lead - full) }
 }

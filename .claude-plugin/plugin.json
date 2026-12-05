@@ -1,6 +1,6 @@
 {
   "name": "progress",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "A progress bar above the prompt while Claude works: exact when Claude keeps a task list, an estimate from your usual pace when it does not. It never calls the model, so it spends no credits.",
   "author": {
     "name": "GonzaloMB"

@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
-import { FIRST_PACE, bar, estimate, paceOf } from '../hooks/format'
+import { FIRST_PACE, bar, estimate, isPastUsual, paceOf } from '../hooks/format'
 
 const BAND = {
   plugin: 'progress',
@@ -153,7 +153,7 @@ test('a turn that is interrupted, fails or is refused says so and does not claim
     await end($, reason)
     expect(await bandText($)).toMatch(/^~\d+% \| Stopped after 5s · 1 step$/)
   }
-  expect(stored.get('history')).toBeUndefined()
+  expect(stored.get('history-main-loop')).toBeUndefined()
 })
 
 test('a bar that was turned off stays off after the session state is wiped', async ($, on) => {
@@ -171,22 +171,58 @@ test('finished turns that did work are remembered to pace the next estimate', as
   await start($)
   await end($)
   expect(await bandText($)).toBe('100% | Done in 0s')
-  expect(stored.get('history')).toBeUndefined()
+  expect(stored.get('history-main-loop')).toBeUndefined()
   await start($)
   await $.tool.call({ tool: 'Bash', command: 'ls' })
   await clock.advance(30_000)
   await end($)
-  expect(stored.get('history')).toEqual([{ ms: 30_000, steps: 1 }])
+  expect(stored.get('history-main-loop')).toEqual([{ ms: 30_000, steps: 1 }])
 })
 
-test('the estimate follows the usual pace and never reaches the end by itself', () => {
+test('a request past the usual one stops guessing and shows a moving bar instead', async ($, on) => {
+  const clock = mock.clock(on)
+  engine(on)
+  await $.session.start(SESSION)
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'Run the tests' })
+  await clock.advance(200_000)
+  expect(await bandText($)).not.toContain('%')
+  const segment = async () => {
+    const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    const texts = (await band.findAll({ type: 'Text' })).map(t => t.text)
+    await band.unmount()
+    return texts
+  }
+  const before = await segment()
+  await clock.advance(1_000)
+  const after = await segment()
+  expect(before.join(' | ')).toMatch(/1 step \| Longer than usual · Bash: Run the tests · 3m 20s/)
+  expect(after.slice(0, 3)).not.toEqual(before.slice(0, 3))
+  await end($)
+  expect(await bandText($)).toBe('100% | Done in 3m 21s · 1 step')
+})
+
+test('what sub-agents run is not counted as a step of the request', async ($, on) => {
+  mock.clock(on)
+  engine(on)
+  await $.session.start(SESSION)
+  await start($)
+  for (let i = 0; i < 40; i += 1) await $.tool.call({ tool: 'Bash', command: 'ls', description: 'A sub-agent works', agentId: 'sub-1' })
+  expect(await bandText($)).toBe('~0% | Thinking · 0s')
+})
+
+test('the estimate follows a long usual request, not the typical one', () => {
   expect(paceOf([])).toEqual(FIRST_PACE)
   expect(paceOf([{ ms: 1_000, steps: 1 }])).toEqual({ ms: 20_000, steps: 3 })
-  expect(paceOf([{ ms: 40_000, steps: 4 }, { ms: 60_000, steps: 6 }, { ms: 900_000, steps: 90 }])).toEqual({ ms: 60_000, steps: 6 })
+  const mixed = paceOf([40, 50, 60, 70, 80, 900].map(s => ({ ms: s * 1000, steps: s / 10 })))
+  expect(mixed).toEqual({ ms: 80_000, steps: 8 })
   expect(estimate(0, 0, FIRST_PACE)).toBe(0)
   expect(estimate(90_000, 8, FIRST_PACE)).toBeGreaterThan(0.7)
   expect(estimate(10_000_000, 900, FIRST_PACE)).toBe(0.95)
-  expect(bar(0.5, 100)).toEqual({ filled: '━'.repeat(15), track: '━'.repeat(15) })
+  expect(isPastUsual(90_000, 8, FIRST_PACE)).toBe(false)
+  expect(isPastUsual(91_000, 8, FIRST_PACE)).toBe(true)
+  expect(bar(0.5, 100)).toEqual({ lead: '', filled: '━'.repeat(15), track: '━'.repeat(15) })
+  expect(bar(undefined, 100, 2_000)).toEqual({ lead: '━'.repeat(6), filled: '━'.repeat(6), track: '━'.repeat(18) })
   expect(bar(1, 40).filled).toHaveLength(10)
 })
 

@@ -6,7 +6,7 @@ import { FIRST_PACE, MARKS, bar, paceOf, reading, stepLabel } from './format'
 
 const PANE = 'progress'
 const HIDDEN_KEY = 'hidden'
-const HISTORY_KEY = 'history'
+const HISTORY_KEY = 'history-main-loop'
 const TICK_MS = 1000
 const LINGER_MS = 8000
 const KEPT_STEPS = 12
@@ -105,8 +105,10 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
-    const label = stepLabel(e)
-    await update($, activity, a => (a.status === 'working' ? withStep(a, label) : a))
+    if (e.agentId === undefined) {
+      const label = stepLabel(e)
+      await update($, activity, a => (a.status === 'working' ? withStep(a, label) : a))
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -162,12 +164,13 @@ export const register: Register = on => {
     const now = await read($, activity)
     if (!now.isShown) return below
     const { ratio, figure, detail } = reading(now, await read($, list))
-    const { filled, track } = bar(ratio, e.props.bodyColumns)
+    const { lead, filled, track } = bar(ratio, e.props.bodyColumns, now.seenAt - now.startedAt)
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">
         <Box gap={2}>
           <Box flexShrink={0}>
+            {lead ? <Text dimColor>{lead}</Text> : null}
             <Text color={TONES[now.status]}>{filled}</Text>
             <Text dimColor>{track}</Text>
           </Box>

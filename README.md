@@ -14,6 +14,7 @@ A spinner tells you Claude is busy. It does not tell you whether there is time f
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  ~52%  Bash: Run the tests · 1m 05s
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  60% · 3/5  Writing the fix · 2m 10s
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  100%  Done in 3m 12s · 24 steps
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  41 steps  Longer than usual · Bash: Run the tests · 9m 20s
 ```
 
 The filled part is drawn in Claude's color, green when done and yellow when you interrupt or the request fails.
@@ -45,7 +46,10 @@ Open a new session to load it.
 | | |
 | --- | --- |
 | **With a task list** (`TodoWrite`, `TaskCreate`, `TaskUpdate`) | Exact: finished tasks, with the running one counted as half. It stays under 100% until the turn ends. |
-| **Without one** | An estimate, marked with `~`. Claude Code does not say how much work is left, so the bar compares the time and steps of this request with the median of your last 20. It only moves forward, stops at 95% and fills when the turn really ends. A request much longer than usual waits near 95%. |
+| **Without one** | An estimate, marked with `~`. Claude Code does not say how much work is left, so the bar compares the time and steps of this request with a long one among your last 20 (four out of five are shorter). It only moves forward and fills when the turn really ends. |
+| **Past that long one** | No percentage, because any number would be invented. A segment moves along the bar next to the steps done, what Claude is doing and the time spent. |
+
+Only what Claude itself runs counts as a step: the tools of its sub-agents do not.
 
 The idea of estimating from activity comes from [cc-progress-bar](https://github.com/jmartinez5120/cc-progress-bar).
 
