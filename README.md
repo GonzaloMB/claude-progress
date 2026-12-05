@@ -14,7 +14,7 @@ A spinner tells you Claude is busy. It does not tell you whether there is time f
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  ~52%  Bash: Run the tests · 1m 05s
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  60% · 3/5  Writing the fix · 2m 10s
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  100%  Done in 3m 12s · 24 steps
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  41 steps  Longer than usual · Bash: Run the tests · 9m 20s
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  41 steps  Longer than usual · 9m 20s · Bash: Run the tests
 ```
 
 The filled part is drawn in Claude's color, green when done and yellow when you interrupt or the request fails.

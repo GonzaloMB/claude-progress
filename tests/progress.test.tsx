@@ -196,10 +196,37 @@ test('a request past the usual one stops guessing and shows a moving bar instead
   const before = await segment()
   await clock.advance(1_000)
   const after = await segment()
-  expect(before.join(' | ')).toMatch(/1 step \| Longer than usual · Bash: Run the tests · 3m 20s/)
+  expect(before.join(' | ')).toMatch(/1 step \| Longer than usual · 3m 20s · Bash: Run the tests/)
   expect(after.slice(0, 3)).not.toEqual(before.slice(0, 3))
   await end($)
   expect(await bandText($)).toBe('100% | Done in 3m 21s · 1 step')
+})
+
+test('a long request with no tool calls, and one stopped past the usual, invent no number', async ($, on) => {
+  const clock = mock.clock(on)
+  engine(on)
+  await $.session.start(SESSION)
+  await start($)
+  await clock.advance(400_000)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await band.findAll({ type: 'Text' })).map(t => t.text).join(' | ')).toContain('Working | Longer than usual · 6m 40s · Thinking')
+  await band.unmount()
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await end($, 'aborted')
+  const stopped = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const texts = (await stopped.findAll({ type: 'Text' })).map(t => t.text).join(' | ')
+  await stopped.unmount()
+  expect(texts).toContain('1 step | Stopped after 6m 40s')
+  expect(texts).not.toContain('%')
+})
+
+test('the moving segment walks the whole bar at any width', () => {
+  for (const columns of [40, 61, 64, 80, 200]) {
+    const frames = Array.from({ length: 12 }, (_, s) => bar(undefined, columns, s * 1000))
+    const cells = frames[0]!.lead.length + frames[0]!.filled.length + frames[0]!.track.length
+    expect(Math.max(...frames.map(f => f.lead.length))).toBe(cells - frames[0]!.filled.length)
+    expect(frames.every(f => f.lead.length + f.filled.length + f.track.length === cells)).toBe(true)
+  }
 })
 
 test('what sub-agents run is not counted as a step of the request', async ($, on) => {

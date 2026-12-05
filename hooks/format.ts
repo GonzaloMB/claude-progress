@@ -78,13 +78,19 @@ function ratioOf(now: Activity, tasks: Task[]): number | undefined {
 
 const stepsText = (count: number): string => (count === 1 ? '1 step' : `${count} steps`)
 
+const countFigure = (count: number, none: string): string => (count ? stepsText(count) : none)
+
 export type Reading = { ratio: number | undefined; figure: string; detail: string }
 
 export function reading(now: Activity, tasks: Task[]): Reading {
   const ratio = ratioOf(now, tasks)
-  const spent = duration(now.seenAt - now.startedAt)
+  const ms = now.seenAt - now.startedAt
+  const spent = duration(ms)
   const doing = tasks.find(t => t.status === 'in_progress')?.active ?? now.steps.at(-1) ?? 'Thinking'
-  if (ratio === undefined) return { ratio, figure: stepsText(now.count), detail: `Longer than usual · ${doing} · ${spent}` }
+  if (ratio === undefined) return { ratio, figure: countFigure(now.count, 'Working'), detail: `Longer than usual · ${spent} · ${doing}` }
+  if (!tasks.length && now.status === 'stopped' && isPastUsual(ms, now.count, now.pace)) {
+    return { ratio, figure: countFigure(now.count, '—'), detail: `Stopped after ${spent}` }
+  }
   const isGuess = !tasks.length && now.status !== 'done'
   const percent = `${isGuess ? '~' : ''}${Math.floor(ratio * 100)}%`
   const figure = tasks.length ? `${percent} · ${doneIn(tasks)}/${tasks.length}` : percent
@@ -97,7 +103,8 @@ export function reading(now: Activity, tasks: Task[]): Reading {
 export function bar(ratio: number | undefined, columns: number, ms = 0): { lead: string; filled: string; track: string } {
   const cells = Math.max(MIN_CELLS, Math.min(MAX_CELLS, columns - TEXT_ROOM))
   const sweep = Math.min(SWEEP_CELLS, cells)
-  const lead = ratio === undefined ? (Math.floor(ms / MS) * SWEEP_PER_SECOND) % (cells - sweep + 1) : 0
+  const stops = Math.ceil((cells - sweep) / SWEEP_PER_SECOND) + 1
+  const lead = ratio === undefined ? Math.min(cells - sweep, (Math.floor(ms / MS) % stops) * SWEEP_PER_SECOND) : 0
   const full = ratio === undefined ? sweep : Math.floor(ratio * cells)
   return { lead: '━'.repeat(lead), filled: '━'.repeat(full), track: '━'.repeat(cells - lead - full) }
 }
