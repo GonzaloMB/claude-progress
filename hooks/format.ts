@@ -1,6 +1,7 @@
 import type { Activity, Pace, Task } from '../types'
 
-const SECONDS = 60
+const SECONDS_PER_MINUTE = 60
+const MINUTES_PER_HOUR = 60
 const MS = 1000
 const ESTIMATE_CAP = 0.95
 const STEEPNESS = 1.6
@@ -19,10 +20,10 @@ const two = (n: number) => String(n).padStart(2, '0')
 
 export function duration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / MS))
-  const minutes = Math.floor(total / SECONDS)
+  const minutes = Math.floor(total / SECONDS_PER_MINUTE)
   if (minutes === 0) return `${total}s`
-  if (minutes < SECONDS) return `${minutes}m ${two(total % SECONDS)}s`
-  return `${Math.floor(minutes / SECONDS)}h ${two(minutes % SECONDS)}m`
+  if (minutes < MINUTES_PER_HOUR) return `${minutes}m ${two(total % SECONDS_PER_MINUTE)}s`
+  return `${Math.floor(minutes / MINUTES_PER_HOUR)}h ${two(minutes % MINUTES_PER_HOUR)}m`
 }
 
 const textAt = (call: object, key: string): string => {
@@ -71,6 +72,7 @@ export function reading(now: Activity, tasks: Task[]): Reading {
   const isGuess = !tasks.length && now.status !== 'done'
   const percent = `${isGuess ? '~' : ''}${Math.floor(ratio * 100)}%`
   const figure = tasks.length ? `${percent} · ${doneIn(tasks)}/${tasks.length}` : percent
+  if (now.status === 'idle') return { ratio, figure, detail: 'Waiting for the next request' }
   const spent = duration(now.seenAt - now.startedAt)
   if (now.status === 'working') {
     const doing = tasks.find(t => t.status === 'in_progress')?.active ?? now.steps.at(-1) ?? 'Thinking'

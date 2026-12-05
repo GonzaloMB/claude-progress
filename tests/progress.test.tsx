@@ -69,7 +69,8 @@ const filledCells = async ($: Engine) => {
 }
 
 const start = ($: Engine) => $.turn.start({ text: 'go', turnId: 't1' })
-const end = ($: Engine, isAborted = false) => $.turn.complete({ answer: '', durationMs: 1, isAborted, turnId: 't1', reason: isAborted ? 'interrupted' : 'answer' } as never)
+const end = ($: Engine, reason: 'answer' | 'aborted' | 'error' | 'refusal' = 'answer') =>
+  $.turn.complete({ answer: '', durationMs: 1, isAborted: reason === 'aborted', turnId: 't1', reason } as never)
 
 const paneTexts = async ($: Engine) => {
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -141,16 +142,26 @@ test('without a list the bar is an estimate that only grows, fills at the end an
   expect(await bandText($)).toBeUndefined()
 })
 
-test('an interrupted turn says so and does not claim to be finished', async ($, on) => {
+test('a turn that is interrupted, fails or is refused says so and does not claim to be finished', async ($, on) => {
   const clock = mock.clock(on)
   const stored = engine(on)
   await $.session.start(SESSION)
-  await start($)
-  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
-  await clock.advance(5_000)
-  await end($, true)
-  expect(await bandText($)).toMatch(/^~\d+% \| Stopped after 5s · 1 step$/)
+  for (const reason of ['aborted', 'error', 'refusal'] as const) {
+    await start($)
+    await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+    await clock.advance(5_000)
+    await end($, reason)
+    expect(await bandText($)).toMatch(/^~\d+% \| Stopped after 5s · 1 step$/)
+  }
   expect(stored.get('history')).toBeUndefined()
+})
+
+test('a bar that was turned off stays off after the session state is wiped', async ($, on) => {
+  mock.clock(on)
+  const stored = engine(on)
+  stored.set('hidden', true)
+  await start($)
+  expect(await bandText($)).toBeUndefined()
 })
 
 test('finished turns that did work are remembered to pace the next estimate', async ($, on) => {

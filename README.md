@@ -16,7 +16,7 @@ A spinner tells you Claude is busy. It does not tell you whether there is time f
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  100%  Done in 3m 12s · 24 steps
 ```
 
-The filled part is drawn in Claude's color, green when done and yellow when you interrupt.
+The filled part is drawn in Claude's color, green when done and yellow when you interrupt or the request fails.
 
 ## Install
 

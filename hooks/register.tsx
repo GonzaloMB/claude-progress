@@ -38,6 +38,11 @@ async function turnsBefore($: Engine): Promise<Pace[]> {
   return Array.isArray(stored) ? (stored as Pace[]) : []
 }
 
+async function recallHidden($: Engine) {
+  const stored = await $.store.get(HIDDEN_KEY)
+  await update($, isHidden, () => stored === true)
+}
+
 async function beat($: Engine) {
   const now = await $.clock.now()
   await update($, activity, a => (a.status === 'working' ? { ...a, seenAt: now } : a))
@@ -45,6 +50,7 @@ async function beat($: Engine) {
 
 async function begin($: Engine) {
   stopTimers()
+  await recallHidden($)
   const now = await $.clock.now()
   const pace = paceOf(await turnsBefore($))
   await update($, list, tasks => (tasks.every(t => t.status === 'completed') ? [] : tasks))
@@ -52,12 +58,11 @@ async function begin($: Engine) {
   ticker = $.clock.every(TICK_MS, () => void beat($))
 }
 
-async function finish($: Engine, isAborted: boolean) {
+async function finish($: Engine, isAnswered: boolean) {
   stopTimers()
   const now = await $.clock.now()
-  await update($, activity, a => ({ ...a, status: isAborted ? ('stopped' as const) : ('done' as const), seenAt: now }))
-  const ran = await read($, activity)
-  if (!isAborted && ran.count > 0) {
+  const ran = await update($, activity, a => ({ ...a, status: isAnswered ? ('done' as const) : ('stopped' as const), seenAt: now }))
+  if (isAnswered && ran.count > 0) {
     const turn = { ms: ran.seenAt - ran.startedAt, steps: ran.count }
     await $.store.set(HISTORY_KEY, [...(await turnsBefore($)), turn].slice(-KEPT_TURNS))
   }
@@ -72,8 +77,7 @@ export const register: Register = on => {
       argumentHint: '[on|off]',
       immediate: true,
     })
-    const stored = await $.store.get(HIDDEN_KEY)
-    await update($, isHidden, () => stored === true)
+    await recallHidden($)
     return next(e)
   })
 
@@ -96,7 +100,7 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined) await finish($, e.isAborted)
+    if (e.agentId === undefined) await finish($, e.reason === 'answer')
     return next(e)
   })
 
