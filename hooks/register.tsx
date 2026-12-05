@@ -1,32 +1,110 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Task } from '../types'
+import type { Activity, Pace, Task } from '../types'
+import { FIRST_PACE, MARKS, bar, paceOf, reading, stepLabel } from './format'
 
 const PANE = 'progress'
-const BAR_CELLS = 10
-const MARKS = { completed: '✓', in_progress: '▸', pending: '○' } as const
+const HIDDEN_KEY = 'hidden'
+const HISTORY_KEY = 'history'
+const TICK_MS = 1000
+const LINGER_MS = 8000
+const KEPT_STEPS = 12
+const KEPT_TURNS = 20
+const NOTHING = 'Nothing yet. Send a prompt and its progress shows here.'
+const IDLE: Activity = { status: 'idle', isShown: false, startedAt: 0, seenAt: 0, count: 0, steps: [], pace: FIRST_PACE }
+const TONES = { idle: 'claude', working: 'claude', done: 'success', stopped: 'warning' } as const
 
 const list = atom({ plugin: 'progress', key: 'list' } as const, [], { shape: 'progress-1' })
+const activity = atom({ plugin: 'progress', key: 'activity' } as const, IDLE, { shape: 'progress-activity-2' })
+const isHidden = atom({ plugin: 'progress', key: 'hidden' } as const, false, { shape: 'progress-hidden-1' })
 
-function bar(done: number, total: number): string {
-  const filled = Math.floor((done / total) * BAR_CELLS)
-  return `${'▰'.repeat(filled)}${'▱'.repeat(BAR_CELLS - filled)} ${done}/${total}`
+type Engine = Pick<EngineInterface, 'clock' | 'state' | 'store'>
+
+let ticker: Timer | undefined
+let linger: Timer | undefined
+
+const withStep = (a: Activity, label: string): Activity => ({ ...a, count: a.count + 1, steps: [...a.steps, label].slice(-KEPT_STEPS) })
+
+function stopTimers() {
+  ticker?.cancel()
+  linger?.cancel()
+  ticker = undefined
+  linger = undefined
 }
 
-const doneIn = (tasks: Task[]) => tasks.filter(t => t.status === 'completed').length
+async function turnsBefore($: Engine): Promise<Pace[]> {
+  const stored = await $.store.get(HISTORY_KEY)
+  return Array.isArray(stored) ? (stored as Pace[]) : []
+}
+
+async function beat($: Engine) {
+  const now = await $.clock.now()
+  await update($, activity, a => (a.status === 'working' ? { ...a, seenAt: now } : a))
+}
+
+async function begin($: Engine) {
+  stopTimers()
+  const now = await $.clock.now()
+  const pace = paceOf(await turnsBefore($))
+  await update($, list, tasks => (tasks.every(t => t.status === 'completed') ? [] : tasks))
+  await update($, activity, () => ({ ...IDLE, status: 'working' as const, isShown: true, startedAt: now, seenAt: now, pace }))
+  ticker = $.clock.every(TICK_MS, () => void beat($))
+}
+
+async function finish($: Engine, isAborted: boolean) {
+  stopTimers()
+  const now = await $.clock.now()
+  await update($, activity, a => ({ ...a, status: isAborted ? ('stopped' as const) : ('done' as const), seenAt: now }))
+  const ran = await read($, activity)
+  if (!isAborted && ran.count > 0) {
+    const turn = { ms: ran.seenAt - ran.startedAt, steps: ran.count }
+    await $.store.set(HISTORY_KEY, [...(await turnsBefore($)), turn].slice(-KEPT_TURNS))
+  }
+  linger = $.clock.after(LINGER_MS, () => void update($, activity, a => (a.status === 'working' ? a : { ...a, isShown: false })))
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'progress', description: 'Show the progress of the current task list in a pane', immediate: true })
+    await $.command.register({
+      name: 'progress',
+      description: 'Show the progress pane, or hide and show the bar above the prompt',
+      argumentHint: '[on|off]',
+      immediate: true,
+    })
+    const stored = await $.store.get(HIDDEN_KEY)
+    await update($, isHidden, () => stored === true)
     return next(e)
   })
 
-  on('command.run', { command: 'progress' }, async $ => {
+  on('command.run', { command: 'progress' }, async ($, e) => {
+    const word = e.args.trim()
+    if (word === 'on' || word === 'off') {
+      const hide = word === 'off'
+      await $.store.set(HIDDEN_KEY, hide)
+      await update($, isHidden, () => hide)
+      return { text: hide ? 'Progress bar hidden. /progress on brings it back.' : 'Progress bar on. It shows while Claude works.', isTextDisplayOnly: true as const }
+    }
     const opened = await $.ui.open({ id: PANE, title: 'Progress' })
     const text = opened.isPlaced ? 'Progress pane opened.' : `The pane could not open: ${opened.reason}`
     return { text, isTextDisplayOnly: true as const }
   })
+
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) await begin($)
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) await finish($, e.isAborted)
+    return next(e)
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const label = stepLabel(e)
+    await update($, activity, a => (a.status === 'working' ? withStep(a, label) : a))
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => {
     const ran = await next(e)
@@ -36,7 +114,7 @@ export const register: Register = on => {
       )
     }
     return ran
-  })
+  }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'TaskCreate' }, async ($, e, next) => {
     const ran = await next(e)
@@ -48,7 +126,7 @@ export const register: Register = on => {
       ])
     }
     return ran
-  })
+  }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'TaskUpdate' }, async ($, e, next) => {
     const ran = await next(e)
@@ -63,39 +141,65 @@ export const register: Register = on => {
       )
     }
     return ran
-  })
+  }).catch(($, e, next) => next(e))
 
   on('session.end', async ($, e, next) => {
-    if (e.reason === 'clear' || e.reason === 'resume') await update($, list, () => [])
+    stopTimers()
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      await update($, list, () => [])
+      await update($, activity, () => IDLE)
+    }
     return next(e)
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const tasks = await read($, list)
-    const done = doneIn(tasks)
-    if (done === tasks.length || e.props.hasSurvey) return next(e)
-    const now = tasks.find(t => t.status === 'in_progress')
-    const { Text } = $.ui.resolve(e)
+    const below = await next(e)
+    if (e.props.hasSurvey || (await read($, isHidden))) return below
+    const now = await read($, activity)
+    if (!now.isShown) return below
+    const { ratio, figure, detail } = reading(now, await read($, list))
+    const { filled, track } = bar(ratio, e.props.bodyColumns)
+    const { Box, Text } = $.ui.resolve(e)
     return (
-      <Text dimColor wrap="truncate-end">
-        {bar(done, tasks.length)}
-        {now ? ` · ${now.active}` : ''} · /progress
-      </Text>
+      <Box flexDirection="column">
+        <Box gap={2}>
+          <Box flexShrink={0}>
+            <Text color={TONES[now.status]}>{filled}</Text>
+            <Text dimColor>{track}</Text>
+          </Box>
+          <Box flexShrink={0}>
+            <Text bold>{figure}</Text>
+          </Box>
+          <Text dimColor wrap="truncate-end">{detail}</Text>
+        </Box>
+        {below}
+      </Box>
     )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const tasks = await read($, list)
-    if (!tasks.length) return <Text dimColor>No tasks yet. They show here when Claude plans work.</Text>
+    const now = await read($, activity)
+    const tasks: Task[] = await read($, list)
+    if (!tasks.length && !now.steps.length) return <Text dimColor>{NOTHING}</Text>
+    const { figure, detail } = reading(now, tasks)
     return (
       <Box flexDirection="column">
-        <Text bold>{bar(doneIn(tasks), tasks.length)}</Text>
+        <Text bold>{`${figure} · ${detail}`}</Text>
         {tasks.map(t => (
           <Text color={t.status === 'in_progress' ? 'warning' : undefined} dimColor={t.status === 'completed'}>
             {MARKS[t.status]} {t.status === 'in_progress' ? t.active : t.text}
           </Text>
         ))}
+        {!tasks.length &&
+          now.steps.map((step, i) => {
+            const isRunning = now.status === 'working' && i === now.steps.length - 1
+            return (
+              <Text color={isRunning ? 'warning' : undefined} dimColor={!isRunning} wrap="truncate-end">
+                {isRunning ? MARKS.in_progress : MARKS.completed} {step}
+              </Text>
+            )
+          })}
       </Box>
     )
   })

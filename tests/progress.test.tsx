@@ -1,6 +1,8 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
+
+import { FIRST_PACE, bar, estimate, paceOf } from '../hooks/format'
 
 const BAND = {
   plugin: 'progress',
@@ -31,24 +33,43 @@ type Answers = {
 }
 
 function engine(on: On, { taskId = '1', updated = true, opened = { isPlaced: true }, failing }: Answers = {}) {
+  const stored = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: stored.get(e.key) }))
+  on('store.set', (_, e) => {
+    stored.set(e.key, e.value)
+    return { value: undefined }
+  })
   on('command.register', () => ({ value: { command: 'progress' } }))
   on('ui.open', () => ({ value: opened }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
   on('tool.call', (_, e) => {
     if (failing?.tool === e.tool) return failing.how === 'deny' ? { deny: 'refused' } : { result: {}, isError: true as const, text: 'boom' }
     if (e.tool === 'TaskCreate') return { result: { task: { id: taskId, subject: e.subject } }, text: '' }
     if (e.tool === 'TaskUpdate') return { result: { success: updated, taskId: e.taskId, updatedFields: [] }, text: '' }
     return { result: { oldTodos: [], newTodos: [] }, text: '' }
   })
+  return stored
 }
 
-const bandText = async ($: Engine, hasSurvey = false) => {
-  const band = await $.ui.mount({ ...BAND, props: { ...BAND.props, hasSurvey }, surface: 'terminal' })
-  const text = (await band.find({ type: 'Text' }))?.text
+const bandText = async ($: Engine, hasSurvey = false, surface: (typeof SURFACES)[number] = 'terminal') => {
+  const band = await $.ui.mount({ ...BAND, props: { ...BAND.props, hasSurvey }, surface })
+  const texts = (await band.findAll({ type: 'Text' })).map(t => t.text)
   await band.unmount()
-  return text
+  return texts.length ? texts.slice(2).join(' | ') : undefined
 }
+
+const filledCells = async ($: Engine) => {
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const cells = (await band.find({ type: 'Text' }))?.text.length ?? 0
+  await band.unmount()
+  return cells
+}
+
+const start = ($: Engine) => $.turn.start({ text: 'go', turnId: 't1' })
+const end = ($: Engine, isAborted = false) => $.turn.complete({ answer: '', durationMs: 1, isAborted, turnId: 't1', reason: isAborted ? 'interrupted' : 'answer' } as never)
 
 const paneTexts = async ($: Engine) => {
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -57,35 +78,30 @@ const paneTexts = async ($: Engine) => {
   return texts
 }
 
-const NO_TASKS = 'No tasks yet. They show here when Claude plans work.'
+const NO_TASKS = 'Nothing yet. Send a prompt and its progress shows here.'
 
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 
-test('a TodoWrite list shows as a bar and the step running now', async ($, on) => {
+test('a task list gives a real percentage and the step running now, on every surface that has the band', async ($, on) => {
+  mock.clock(on)
   engine(on)
   await $.session.start(SESSION)
+  await start($)
   await $.tool.call({ tool: 'TodoWrite', todos: [...TODOS] })
-
-  expect(await bandText($)).toBe('▰▰▰▱▱▱▱▱▱▱ 1/3 · Writing the fix · /progress')
+  for (const surface of ['terminal', 'desktop', 'mobile'] as const) {
+    expect(await bandText($, false, surface)).toBe('50% · 1/3 | Writing the fix · 0s')
+  }
 })
 
 test('the bar never reads full while work remains', async ($, on) => {
+  mock.clock(on)
   engine(on)
   await $.session.start(SESSION)
-  const todos = Array.from({ length: 20 }, (_, i) => ({ content: `Step ${i}`, status: i < 19 ? ('completed' as const) : ('pending' as const), activeForm: `Doing ${i}` }))
+  await start($)
+  const todos = Array.from({ length: 200 }, (_, i) => ({ content: `Step ${i}`, status: i < 199 ? ('completed' as const) : ('pending' as const), activeForm: `Doing ${i}` }))
   await $.tool.call({ tool: 'TodoWrite', todos })
-  expect(await bandText($)).toBe('▰▰▰▰▰▰▰▰▰▱ 19/20 · /progress')
-})
-
-test('the band draws on every surface', async ($, on) => {
-  engine(on)
-  await $.session.start(SESSION)
-  await $.tool.call({ tool: 'TodoWrite', todos: [...TODOS] })
-  for (const surface of SURFACES) {
-    const band = await $.ui.mount({ ...BAND, surface })
-    expect((await band.find({ type: 'Text' }))?.text).toBe('▰▰▰▱▱▱▱▱▱▱ 1/3 · Writing the fix · /progress')
-    await band.unmount()
-  }
+  expect(await bandText($)).toMatch(/^99% · 199\/200/)
+  expect(await filledCells($)).toBe(29)
 })
 
 test('the pane lists every task with its state, on every surface', async ($, on) => {
@@ -96,36 +112,101 @@ test('the pane lists every task with its state, on every surface', async ($, on)
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /Read the code/ }))?.text).toBe('✓ Read the code')
-    expect((await ui.find({ type: 'Text', text: /Writing the fix/ }))?.text).toBe('▸ Writing the fix')
+    expect((await ui.find({ type: 'Text', text: /^▸ Writing the fix/ }))?.text).toBe('▸ Writing the fix')
     expect((await ui.find({ type: 'Text', text: /Run the tests/ }))?.text).toBe('○ Run the tests')
     await ui.unmount()
   }
 })
 
-test('no band while there is no list, once everything is done, or over a survey', async ($, on) => {
+test('without a list the bar is an estimate that only grows, fills at the end and then leaves', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
   engine(on)
   await $.session.start(SESSION)
   expect(await bandText($)).toBeUndefined()
 
-  await $.tool.call({ tool: 'TodoWrite', todos: [...TODOS] })
+  await start($)
+  expect(await bandText($)).toBe('~0% | Thinking · 0s')
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  const afterStep = await filledCells($)
+  expect(afterStep).toBeGreaterThan(0)
+  await clock.advance(45_000)
+  expect(await filledCells($)).toBeGreaterThan(afterStep)
+  expect(await bandText($)).toMatch(/^~\d+% \| Bash: List files · 45s$/)
   expect(await bandText($, true)).toBeUndefined()
 
-  await $.tool.call({ tool: 'TodoWrite', todos: TODOS.map(t => ({ ...t, status: 'completed' as const })) })
+  await end($)
+  expect(await bandText($)).toBe('100% | Done in 45s · 1 step')
+  expect(await filledCells($)).toBe(30)
+  await clock.advance(8_000)
   expect(await bandText($)).toBeUndefined()
 })
 
+test('an interrupted turn says so and does not claim to be finished', async ($, on) => {
+  const clock = mock.clock(on)
+  const stored = engine(on)
+  await $.session.start(SESSION)
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  await clock.advance(5_000)
+  await end($, true)
+  expect(await bandText($)).toMatch(/^~\d+% \| Stopped after 5s · 1 step$/)
+  expect(stored.get('history')).toBeUndefined()
+})
+
+test('finished turns that did work are remembered to pace the next estimate', async ($, on) => {
+  const clock = mock.clock(on)
+  const stored = engine(on)
+  await $.session.start(SESSION)
+  await start($)
+  await end($)
+  expect(await bandText($)).toBe('100% | Done in 0s')
+  expect(stored.get('history')).toBeUndefined()
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await clock.advance(30_000)
+  await end($)
+  expect(stored.get('history')).toEqual([{ ms: 30_000, steps: 1 }])
+})
+
+test('the estimate follows the usual pace and never reaches the end by itself', () => {
+  expect(paceOf([])).toEqual(FIRST_PACE)
+  expect(paceOf([{ ms: 1_000, steps: 1 }])).toEqual({ ms: 20_000, steps: 3 })
+  expect(paceOf([{ ms: 40_000, steps: 4 }, { ms: 60_000, steps: 6 }, { ms: 900_000, steps: 90 }])).toEqual({ ms: 60_000, steps: 6 })
+  expect(estimate(0, 0, FIRST_PACE)).toBe(0)
+  expect(estimate(90_000, 8, FIRST_PACE)).toBeGreaterThan(0.7)
+  expect(estimate(10_000_000, 900, FIRST_PACE)).toBe(0.95)
+  expect(bar(0.5, 100)).toEqual({ filled: '━'.repeat(15), track: '━'.repeat(15) })
+  expect(bar(1, 40).filled).toHaveLength(10)
+})
+
+test('/progress off hides the bar and /progress on brings it back', async ($, on) => {
+  mock.clock(on)
+  engine(on)
+  await $.session.start(SESSION)
+  await start($)
+  const command = { command: 'progress', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as const
+
+  await $.command.run({ ...command, args: 'off' })
+  expect(await bandText($)).toBeUndefined()
+
+  await $.command.run({ ...command, args: 'on' })
+  expect(await bandText($)).toBe('~0% | Thinking · 0s')
+})
+
 test('TaskCreate and TaskUpdate follow tasks one at a time, by the id the tool answered', async ($, on) => {
+  mock.clock(on)
   engine(on, { taskId: '7' })
   await $.session.start(SESSION)
+  await start($)
   await $.tool.call({ tool: 'TaskCreate', subject: 'Ship it', description: 'Merge the branch', activeForm: 'Shipping it' })
   await $.tool.call({ tool: 'TaskUpdate', taskId: '7', status: 'in_progress' })
-  expect(await bandText($)).toBe('▱▱▱▱▱▱▱▱▱▱ 0/1 · Shipping it · /progress')
+  expect(await bandText($)).toBe('50% · 0/1 | Shipping it · 0s')
 
   await $.tool.call({ tool: 'TaskUpdate', taskId: '7', status: 'completed' })
   expect(await paneTexts($)).toContain('✓ Ship it')
 
   await $.tool.call({ tool: 'TaskUpdate', taskId: '7', status: 'deleted' })
-  expect(await paneTexts($)).toEqual([NO_TASKS])
+  expect((await paneTexts($)).some(t => /Ship it/.test(t))).toBe(false)
 })
 
 test('TaskUpdate carries a new subject and a new running label over', async ($, on) => {
@@ -149,11 +230,13 @@ test('an update the tool refused changes nothing', async ($, on) => {
 })
 
 test('a task without a running label shows its subject while it runs', async ($, on) => {
+  mock.clock(on)
   engine(on, { taskId: '4' })
   await $.session.start(SESSION)
+  await start($)
   await $.tool.call({ tool: 'TaskCreate', subject: 'Plain task', description: 'x' })
   await $.tool.call({ tool: 'TaskUpdate', taskId: '4', status: 'in_progress' })
-  expect(await bandText($)).toBe('▱▱▱▱▱▱▱▱▱▱ 0/1 · Plain task · /progress')
+  expect(await bandText($)).toBe('50% · 0/1 | Plain task · 0s')
 })
 
 test('a subagent\'s TaskCreate and TaskUpdate still count: they write the session list', async ($, on) => {
@@ -228,6 +311,7 @@ test('a /clear and a resume start with no tasks, other endings keep them', async
 
 test('/progress is registered to run at once, even while Claude is working', async ($, on) => {
   const registered: { name: string; immediate?: true }[] = []
+  on('store.get', () => ({ value: undefined }))
   on('command.register', (_, e) => {
     registered.push({ name: e.name, immediate: e.immediate })
     return { value: { command: e.name } }

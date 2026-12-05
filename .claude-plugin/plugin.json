@@ -1,11 +1,18 @@
 {
   "name": "progress",
-  "version": "1.0.0",
-  "description": "A progress bar above the prompt and a /progress pane, read from the task list Claude keeps. It never calls the model, so it spends no credits.",
+  "version": "1.2.1",
+  "description": "A progress bar above the prompt while Claude works: exact when Claude keeps a task list, an estimate from your usual pace when it does not. It never calls the model, so it spends no credits.",
   "author": {
     "name": "GonzaloMB"
   },
   "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "claude-code-mod",
+    "claude-code-plugin",
+    "progress-bar",
+    "terminal"
+  ],
   "repository": "https://github.com/GonzaloMB/claude-progress",
   "types": "./types/index.d.ts"
 }
